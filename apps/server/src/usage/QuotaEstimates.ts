@@ -117,7 +117,7 @@ function cycleKey(window: ServerProviderUsageWindow): string {
 }
 
 /**
- * Rejects unknown model pools, including Claude's legacy family-only windows.
+ * Rejects Claude family and Cursor category pools without exact model attribution.
  * @param window ServerProviderUsageWindow: Window whose scope must be attributable.
  * @returns boolean: Whether complete turns can be assigned to this window.
  */
@@ -126,7 +126,12 @@ function canCalibrate(window: ServerProviderUsageWindow): boolean {
     window.resetsAt !== undefined &&
     window.modelIds?.length !== 0 &&
     window.providerIds?.length !== 0 &&
-    !(window.modelIds === undefined && window.id.startsWith("seven_day_"))
+    !(
+      window.modelIds === undefined &&
+      (window.id.startsWith("seven_day_") ||
+        window.id === "autoPercentUsed" ||
+        window.id === "apiPercentUsed")
+    )
   );
 }
 

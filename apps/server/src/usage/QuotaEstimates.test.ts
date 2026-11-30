@@ -269,7 +269,7 @@ describe("quota calibration", () => {
   );
 
   it.effect(
-    "keeps sub-percentage observations collecting and rejects unverifiable periods or malformed saved state",
+    "keeps sub-percentage observations collecting and rejects unverifiable periods, model pools, or saved state",
     () =>
       Effect.gen(function* () {
         const stateDir = yield* directory;
@@ -291,6 +291,18 @@ describe("quota calibration", () => {
             (yield* quota.decorateWindows({ ...input, windows: [withoutPeriod] }))[0]?.estimate
               ?.status,
           ).toBe("unavailable");
+          for (const id of ["seven_day_sonnet", "autoPercentUsed", "apiPercentUsed"]) {
+            expect(
+              (yield* quota.decorateWindows({ ...input, windows: [window(1, { id })] }))[0]
+                ?.estimate?.status,
+            ).toBe("unavailable");
+          }
+          expect(
+            (yield* quota.decorateWindows({
+              ...input,
+              windows: [window(1, { id: "totalPercentUsed" })],
+            }))[0]?.estimate?.status,
+          ).toBe("collecting");
           const fs = yield* FileSystem.FileSystem;
           yield* fs.writeFileString(
             `${stateDir}/userdata/quota-estimates-v1.json`,
