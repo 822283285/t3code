@@ -647,6 +647,10 @@
       "types": "./src/usageLimitsCopy.ts",
       "import": "./src/usageLimitsCopy.ts"
     },
+    "./usageQuotaCopy": {
+      "types": "./src/usageQuotaCopy.ts",
+      "import": "./src/usageQuotaCopy.ts"
+    },
     "./usageFormatCopy": {
       "types": "./src/usageFormatCopy.ts",
       "import": "./src/usageFormatCopy.ts"

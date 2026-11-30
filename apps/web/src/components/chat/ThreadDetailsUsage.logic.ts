@@ -45,20 +45,30 @@ export function resolveThreadDetailsLimits(
   return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
 }
 
-export function resolveThreadHttpQuotas(
+/** Selects authoritative quota windows explicitly bound to the thread's instance and model.
+ * @param providerInstanceId (ProviderInstanceId|null) Selected instance; sources {UsageLimitSourceSnapshots} are snapshots; model {string|null} requires an exact match.
+ * @returns (object[]) Bound rows with stable keys; estimates are never rendered in thread details.
+ */
+export function resolveThreadQuotas(
   providerInstanceId: ProviderInstanceId | null,
   sources: UsageLimitSourceSnapshots,
+  model: string | null = null,
 ) {
   if (providerInstanceId === null) return [];
   return sources.flatMap((source) =>
-    source.kind === "http"
+    source.kind === "http" || source.kind === "antigravity-desktop"
       ? (source.quotaAccounts ?? []).flatMap((account) =>
           account.providerInstanceId === providerInstanceId
-            ? account.windows.map((window) => ({
-                key: JSON.stringify([source.id, account.id, window.id]),
-                accountLabel: account.label,
-                window,
-              }))
+            ? account.windows
+                .filter(
+                  (window) =>
+                    !window.modelIds || (model !== null && window.modelIds.includes(model)),
+                )
+                .map((window) => ({
+                  key: JSON.stringify([source.id, account.id, window.id]),
+                  accountLabel: account.label,
+                  window,
+                }))
             : [],
         )
       : [],

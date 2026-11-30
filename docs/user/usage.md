@@ -42,6 +42,12 @@ Usage aggregates history across Codex, Claude Code, Grok Build, OpenCode, Antigr
   - Pure API-key accounts generally do not report subscription limits.
 - **Mobile widget**: Add the **Subscription usage** widget on iOS or Android to monitor Codex and Claude quotas from your home screen.
 
+**Quota estimates** appear per account in the main Limits view on web, desktop, and mobile. They use new completed T3 requests after an identified account and current quota period become available. Calibration needs at least three completed requests and one percentage point of quota consumption; old usage history is not used. Unknown account, model scope, or reset time leaves the estimate unavailable.
+
+Token and API-equivalent USD estimates reflect the sampled model mix, not a guaranteed allowance or subscription refund value. Missing model prices omit the USD estimate. Provider-reported balances retain their original units; credits are not labeled as dollars. Chat quota views and mobile widgets continue to show actual percentages and reset times only.
+
+Current-period calibration resumes after a server restart. Quota rollover, account or binding changes, and consumption that cannot be attributed to the sampled requests start a new calibration. Antigravity desktop allowances require the optional [macOS desktop connection](providers-antigravity.md#usage-and-troubleshooting).
+
 ## Connect a CLIProxyAPI hub
 
 Open **Settings → Providers → Usage providers → Add hub**, choose the environment, and enter the hub URL and management key. Pools Codex, Claude, and Grok accounts under **Usage → Limits** (including Codex **Use reset**). Configure the provider's endpoint to the same URL if you want threads to display that hub's limits.

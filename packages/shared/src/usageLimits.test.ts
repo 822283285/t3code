@@ -1838,6 +1838,113 @@ describe("/usage-limits", () => {
   });
 });
 
+describe("bound Antigravity desktop quotas", () => {
+  /** The selected CLI instance has no built-in quota probe. */
+  const selected = provider({
+    instanceId: ProviderInstanceId.make("antigravity"),
+    driver: ProviderDriverKind.make("antigravity"),
+  });
+  /** Another login must not inherit the selected instance's desktop binding. */
+  const other = { ...selected, instanceId: ProviderInstanceId.make("antigravity-work") };
+  /** Synthetic native percentages include a main-view estimate that must stay out of chat. */
+  const source = {
+    id: UsageLimitSourceId.make("antigravity-desktop"),
+    kind: "antigravity-desktop" as const,
+    label: "Antigravity Desktop",
+    checkedAt: "2026-09-03T11:00:00.000Z",
+    accounts: [],
+    quotaAccounts: [
+      {
+        id: "native-account",
+        label: "Native account",
+        providerInstanceId: selected.instanceId,
+        windows: [
+          {
+            ...window,
+            modelIds: ["gemini"],
+            estimate: { status: "ready" as const, samples: 3, remainingTokens: 1200 },
+          },
+        ],
+      },
+    ],
+  };
+
+  it("advertises the command only for the bound instance and tracks unbinding", () => {
+    const bound = withUsageLimitsCommands([selected, other], [source]);
+    expect(bound.map((entry) => entry.slashCommands.map((command) => command.name))).toEqual([
+      ["usage-limits"],
+      [],
+    ]);
+    const unbound = {
+      ...source,
+      quotaAccounts: [{ ...source.quotaAccounts[0]!, providerInstanceId: undefined }],
+    };
+    expect(withUsageLimitsCommands([selected], [unbound])[0]).toBe(selected);
+    expect(hasProviderUsageLimits(selected.driver, [selected], [unbound])).toBe(false);
+    expect(sameUsageLimitCommandCoverage([source], [unbound])).toBe(false);
+    expect(
+      sameUsageLimitCommandCoverage(
+        [source],
+        [
+          {
+            ...source,
+            quotaAccounts: [
+              { ...source.quotaAccounts[0]!, windows: [{ ...window, usedPercent: 50 }] },
+            ],
+          },
+        ],
+      ),
+    ).toBe(true);
+  });
+
+  it("filters the bound report by model and exposes only actual percentage and reset", () => {
+    const report = collectProviderUsageLimits(
+      selected.instanceId,
+      [selected, other],
+      [source],
+      now,
+      "gemini",
+    );
+    expect(report?.accounts).toEqual([
+      {
+        id: "antigravity-desktop:native-account",
+        driver: selected.driver,
+        label: "Native account",
+        sourceLabel: source.label,
+        limits: {
+          checkedAt: source.checkedAt,
+          windows: [
+            {
+              id: window.id,
+              kind: window.kind,
+              label: window.label,
+              usedPercent: 40,
+              resetsAt: window.resetsAt,
+            },
+          ],
+        },
+      },
+    ]);
+    expect(
+      collectProviderUsageLimits(selected.instanceId, [selected, other], [source], now, "claude")
+        ?.accounts,
+    ).toEqual([]);
+    expect(
+      collectProviderUsageLimits(other.instanceId, [selected, other], [source], now, "gemini")
+        ?.accounts,
+    ).toEqual([]);
+    const codex = provider({ usageLimits: { checkedAt: source.checkedAt, windows: [window] } });
+    expect(
+      collectProviderUsageLimits(
+        codex.instanceId,
+        [codex],
+        [{ ...source, quotaAccounts: [], error: "Could not connect." }],
+        now,
+      )?.notices,
+    ).toEqual([]);
+  });
+});
+
 describe("sameUsageLimitCommandCoverage", () => {
   const codexAccount = {
     id: "a",

@@ -37,6 +37,7 @@ import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-con
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { refillLabel, ResetCredits, resetLabels } from "./UsageLimitsSection";
 import { usageProviderKind, useProviderColors } from "./usageProviders";
+import { UsageQuotaDetails } from "./UsageQuotaDetails";
 
 const PACE_LABEL = {
   ahead: msg("Ahead of pace"),
@@ -172,6 +173,11 @@ function AccountSegment({
   );
 }
 
+/**
+ * Displays a pooled percentage and each account's independently reported or estimated amounts.
+ * @param props (object) Pool window, account navigation scope, color, time, and card layout.
+ * @returns (React.JSX.Element) A Limits card with separate amounts for each account.
+ */
 function PoolWindowCard({
   pool,
   color,
@@ -448,14 +454,31 @@ function PoolWindowCard({
       })}
     </View>
   );
+  const quantities = (
+    <View className="gap-2">
+      {pool.members.map(({ account, window }) => (
+        <View key={account.key} className="gap-1">
+          {pool.members.length > 1 ? (
+            <Text className="text-xs font-t3-medium text-foreground">
+              {accountName(account, m)}
+            </Text>
+          ) : null}
+          <UsageQuotaDetails window={window} />
+        </View>
+      ))}
+    </View>
+  );
   if (wide) {
     return (
-      <View className="flex-row items-center gap-6 rounded-[24px] border-continuous bg-grouped-card p-4">
-        <View className="w-44 gap-1">{summary}</View>
-        <View className="min-w-0 flex-1 gap-1">
-          {bar}
-          {inlineLabels ? null : legend}
+      <View className="gap-3 rounded-[24px] border-continuous bg-grouped-card p-4">
+        <View className="flex-row items-center gap-6">
+          <View className="w-44 gap-1">{summary}</View>
+          <View className="min-w-0 flex-1 gap-1">
+            {bar}
+            {inlineLabels ? null : legend}
+          </View>
         </View>
+        {quantities}
       </View>
     );
   }
@@ -464,10 +487,16 @@ function PoolWindowCard({
       {summary}
       {bar}
       {legend}
+      {quantities}
     </View>
   );
 }
 
+/**
+ * Displays selected environments' subscription pools and independent quota sources.
+ * @param props (object) Current time, refresh failures, environment selection, and card layout.
+ * @returns (React.JSX.Element) Authoritative percentages and clearly labelled estimates.
+ */
 export function UsageLimitsSection({
   now,
   failedLabels,
@@ -516,12 +545,15 @@ export function UsageLimitsSection({
               {account.windows.map((window) => {
                 const reset = resetLabels(window, now, m);
                 return (
-                  <View key={window.id} className="flex-row justify-between gap-3">
-                    <Text className="shrink text-sm text-foreground-muted">{window.label}</Text>
-                    <Text className="text-sm text-foreground-muted">
-                      {gt("{remaining}% left", { remaining: remainingPercent(window) })}
-                      {reset ? ` · ${reset.compact}` : ""}
-                    </Text>
+                  <View key={window.id} className="gap-1 py-1">
+                    <View className="flex-row flex-wrap justify-between gap-x-3 gap-y-1">
+                      <Text className="shrink text-sm text-foreground-muted">{window.label}</Text>
+                      <Text className="text-sm text-foreground-muted">
+                        {gt("{remaining}% left", { remaining: remainingPercent(window) })}
+                        {reset ? ` · ${reset.compact}` : ""}
+                      </Text>
+                    </View>
+                    <UsageQuotaDetails window={window} />
                   </View>
                 );
               })}
@@ -540,6 +572,18 @@ export function UsageLimitsSection({
                   {providerClients.get(pool.driver)?.label ?? pool.driver}
                 </Text>
               </View>
+              {pool.accounts
+                .filter((account) => account.limits.absolute?.length)
+                .map((account) => (
+                  <View key={account.key} className="gap-1 px-1">
+                    {pool.accounts.length > 1 ? (
+                      <Text className="text-xs font-t3-medium text-foreground">
+                        {accountName(account, m)}
+                      </Text>
+                    ) : null}
+                    <UsageQuotaDetails window={account.limits} amountsOnly />
+                  </View>
+                ))}
               {windows.map((window) => {
                 const details =
                   pool.driver === "cursor"
@@ -622,6 +666,11 @@ type AccountScreenProps = StaticScreenProps<{
   environmentIds: readonly string[] | null;
 }>;
 
+/**
+ * Displays one account selected from the Limits page.
+ * @param props (AccountScreenProps) Route identifying the account, window, and selected environments.
+ * @returns (React.JSX.Element) Account amounts, local estimates, and authoritative reset time.
+ */
 export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const insets = useSafeAreaInsets();
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
@@ -685,6 +734,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                 </Text>
               ) : null}
             </View>
+            <UsageQuotaDetails window={account.limits} amountsOnly />
             <View className="gap-3 rounded-[24px] border-continuous bg-grouped-card p-4">
               <Text className="text-sm font-t3-medium text-foreground">{window.label}</Text>
               <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
@@ -692,6 +742,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   <Var>{remainingPercent(window)}</Var>% left
                 </T>
               </Text>
+              <UsageQuotaDetails window={window} />
               {window.resetsAt ? (
                 <Text selectable className="text-sm text-foreground-muted">
                   <T>

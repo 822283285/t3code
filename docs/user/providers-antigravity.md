@@ -52,6 +52,8 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 
 ## Usage and troubleshooting
 
-- T3 Code does not read your Google account's Antigravity allowances; **Usage** shows tokens and cost from Antigravity's local history.
+- **Usage** shows tokens and cost from Antigravity's local history. On macOS, you can also enable **Settings → Providers → Usage providers → Antigravity desktop quota** to show the desktop account's native allowances in **Usage → Limits**.
+- Open the signed-in Antigravity desktop app with remote debugging enabled before enabling collection: `open -a "/Applications/Antigravity.app" --args --remote-debugging-port=0`. If it is already running, quit it yourself first. T3 Code connects to the existing client; it does not launch it or change its login.
+- Desktop quota is independent until you select a CLI instance and confirm that both use the same account. Changing the desktop account requires a new confirmation. Disabling collection or unbinding clears its quota calibration.
 - Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
 - For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).

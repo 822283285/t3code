@@ -1125,6 +1125,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Usage providers"),
     to: "/settings/providers",
     searchTerms: [
+      msg("Antigravity desktop quota account binding"),
       msg(
         "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
       ),

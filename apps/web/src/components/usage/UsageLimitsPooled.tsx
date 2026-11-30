@@ -39,6 +39,7 @@ import { OpenAI } from "../Icons";
 import { Alert, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
+import { UsageQuotaDetails } from "./UsageQuotaDetails";
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
@@ -593,6 +594,11 @@ function PoolBar({
   );
 }
 
+/**
+ * Displays a pooled percentage with each account's independently reported or estimated amounts.
+ * @param props (object) Pool window, color, current time, and optional provider-specific copy.
+ * @returns (React.JSX.Element) One limit card with separate amounts for each account.
+ */
 function PoolWindowCard({
   pool,
   color,
@@ -637,6 +643,16 @@ function PoolWindowCard({
         ) : null}
       </div>
       <PoolBar pool={pool} color={color} now={now} />
+      <div className="space-y-2 md:col-span-2">
+        {pool.members.map(({ account, window }) => (
+          <div key={account.key} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            {pool.members.length > 1 ? (
+              <AccountName account={account} className="text-xs font-medium text-foreground" />
+            ) : null}
+            <UsageQuotaDetails window={window} />
+          </div>
+        ))}
+      </div>
       {description ? (
         <p className="text-xs text-muted-foreground md:col-span-2">{description}</p>
       ) : null}
@@ -644,6 +660,11 @@ function PoolWindowCard({
   );
 }
 
+/**
+ * Groups one provider's pool windows and per-account official balances.
+ * @param props (object) Provider pool and current time for reset clocks.
+ * @returns (React.JSX.Element) A provider section with separate account balances.
+ */
 function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: number }) {
   const color = barColor(pool.driver);
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
@@ -661,6 +682,16 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
         />
         {label}
       </h2>
+      {pool.accounts
+        .filter((account) => account.limits.absolute?.length)
+        .map((account) => (
+          <div key={account.key} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            {pool.accounts.length > 1 ? (
+              <AccountName account={account} className="text-xs font-medium text-foreground" />
+            ) : null}
+            <UsageQuotaDetails window={account.limits} amountsOnly />
+          </div>
+        ))}
       {windows.map((window) => {
         const details =
           pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
@@ -679,6 +710,11 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
   );
 }
 
+/**
+ * Renders subscription pools and independent HTTP or desktop quota sources.
+ * @param props (object) Selected environment presentations and the current timestamp.
+ * @returns (React.JSX.Element) The Limits page with official quantities and local estimates.
+ */
 export function UsageLimitsPooled({
   presentations,
   now,
@@ -729,19 +765,28 @@ export function UsageLimitsPooled({
           <h2 className="text-sm font-medium">{source.label}</h2>
           {source.quotaAccounts?.map((account) => (
             <div key={account.id} className="space-y-1">
-              <h3 className="text-sm font-medium">{account.label}</h3>
+              {source.kind === "antigravity-desktop" ? (
+                <RedactedSensitiveText
+                  value={account.label}
+                  ariaLabel={gt("Toggle account email visibility")}
+                  revealTooltip={gt("Click to reveal email")}
+                  hideTooltip={gt("Click to hide email")}
+                />
+              ) : (
+                <h3 className="text-sm font-medium">{account.label}</h3>
+              )}
               {account.windows.map((window) => {
                 const reset = formatResetsIn(window, now, m);
                 return (
-                  <div
-                    key={window.id}
-                    className="flex justify-between gap-3 text-sm text-muted-foreground"
-                  >
-                    <span>{window.label}</span>
-                    <span>
-                      {gt("{remaining}% left", { remaining: remainingPercent(window) })}
-                      {reset ? ` · ${reset}` : ""}
-                    </span>
+                  <div key={window.id} className="space-y-1 py-1 text-sm text-muted-foreground">
+                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-1">
+                      <span>{window.label}</span>
+                      <span>
+                        {gt("{remaining}% left", { remaining: remainingPercent(window) })}
+                        {reset ? ` · ${reset}` : ""}
+                      </span>
+                    </div>
+                    <UsageQuotaDetails window={window} />
                   </div>
                 );
               })}

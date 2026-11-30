@@ -308,10 +308,16 @@ export interface LimitAccount {
   readonly limits: ServerProviderUsageLimits;
 }
 
+/**
+ * Collects HTTP and desktop quota accounts for the main Limits view.
+ * @param presentations (LimitPresentations) Connected environments and their latest sources.
+ * @returns (Array) Standalone quota sources with their owning environment.
+ */
 export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
   return [...presentations].flatMap(([environmentId, presentation]) =>
     (presentation.serverConfig?.usageLimitSources ?? []).flatMap((source) =>
-      source.kind === "http" && source.quotaAccounts?.length
+      (source.kind === "http" || source.kind === "antigravity-desktop") &&
+      source.quotaAccounts?.length
         ? [
             {
               ...source,
@@ -761,7 +767,7 @@ function limitsNotice(limits: ServerProviderUsageLimits): string | null {
   if (limits.unavailable?.reason === "probeFailed") {
     return limits.unavailable.message ?? "Could not read limits.";
   }
-  return limits.windows.length === 0 ? "No limits reported." : null;
+  return limits.windows.length === 0 && !limits.absolute?.length ? "No limits reported." : null;
 }
 
 export function remainingPercent(window: ServerProviderUsageWindow): number {
@@ -845,6 +851,11 @@ export function isUsageLimitsCommand(prompt: string): boolean {
 const unreadableHub = (source: UsageLimitSourceSnapshots[number]) =>
   source.kind === "cliproxy" && source.error !== undefined && source.accounts.length === 0;
 
+/**
+ * Checks whether a provider driver has a readable quota or a recoverable hub error.
+ * @param driver (ServerProvider["driver"]) Driver; providers (readonly ServerProvider[]) are current instances; sources (UsageLimitSourceSnapshots) are quota snapshots.
+ * @returns (boolean) Whether Limits can report this driver.
+ */
 export function hasProviderUsageLimits(
   driver: ServerProvider["driver"],
   providers: readonly ServerProvider[],
@@ -854,11 +865,27 @@ export function hasProviderUsageLimits(
     providersWithLimits(providers).some((provider) => provider.driver === driver) ||
     sources.some(
       (source) =>
-        source.accounts.some((account) => account.driver === driver) || unreadableHub(source),
+        source.accounts.some((account) => account.driver === driver) ||
+        unreadableHub(source) ||
+        (source.kind === "antigravity-desktop" &&
+          source.quotaAccounts?.some(
+            (account) =>
+              account.windows.length > 0 &&
+              providers.some(
+                (provider) =>
+                  provider.instanceId === account.providerInstanceId && provider.driver === driver,
+              ),
+          ) === true),
     )
   );
 }
 
+/**
+ * Detects changes to the instances and drivers offering the local limits command.
+ * @param previous (UsageLimitSourceSnapshots) Earlier source snapshots.
+ * @param next (UsageLimitSourceSnapshots) New source snapshots.
+ * @returns (boolean) Whether command coverage is unchanged.
+ */
 export function sameUsageLimitCommandCoverage(
   previous: UsageLimitSourceSnapshots,
   next: UsageLimitSourceSnapshots,
@@ -866,7 +893,18 @@ export function sameUsageLimitCommandCoverage(
   const coverage = (sources: UsageLimitSourceSnapshots) =>
     new Set(
       sources.flatMap((source) =>
-        unreadableHub(source) ? ["*"] : source.accounts.map((account) => String(account.driver)),
+        unreadableHub(source)
+          ? ["*"]
+          : [
+              ...source.accounts.map((account) => String(account.driver)),
+              ...(source.kind === "antigravity-desktop"
+                ? (source.quotaAccounts ?? []).flatMap((account) =>
+                    account.providerInstanceId && account.windows.length > 0
+                      ? [`native:${account.providerInstanceId}`]
+                      : [],
+                  )
+                : []),
+            ],
       ),
     );
   const before = coverage(previous);
@@ -874,7 +912,12 @@ export function sameUsageLimitCommandCoverage(
   return before.size === after.size && [...before].every((driver) => after.has(driver));
 }
 
-/** Advertise on workspace catalogs too, which replace the global command list. */
+/**
+ * Adds the local limits command to global and workspace catalogs for supported instances.
+ * @param providers (readonly ServerProvider[]) Current provider instances.
+ * @param sources (UsageLimitSourceSnapshots) Latest external quota snapshots.
+ * @returns (ServerProvider[]) Instances with their available limits command.
+ */
 export function withUsageLimitsCommands(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
@@ -884,8 +927,25 @@ export function withUsageLimitsCommands(
     ...sources.flatMap((source) => source.accounts.map((account) => account.driver)),
   ]);
   const unreadableSource = sources.some(unreadableHub);
+  /** Only explicitly bound native quotas advertise the selected instance's command. */
+  const nativeInstances = new Set(
+    sources.flatMap((source) =>
+      source.kind === "antigravity-desktop"
+        ? (source.quotaAccounts ?? []).flatMap((account) =>
+            account.providerInstanceId && account.windows.length > 0
+              ? [account.providerInstanceId]
+              : [],
+          )
+        : [],
+    ),
+  );
   return providers.map((provider) => {
-    if (!unreadableSource && !supportedDrivers.has(provider.driver)) return provider;
+    if (
+      !unreadableSource &&
+      !supportedDrivers.has(provider.driver) &&
+      !nativeInstances.has(provider.instanceId)
+    )
+      return provider;
     const commands = (items: readonly ServerProviderSlashCommand[]) => [
       ...items.filter((command) => command.name !== USAGE_LIMITS_COMMAND.name),
       USAGE_LIMITS_COMMAND,
@@ -940,6 +1000,12 @@ export function hubRoutes(
     account.models ? listed(account) : serving.has(account.driver) || account.driver === driver;
 }
 
+/**
+ * Builds the current instance's quota report, including explicitly bound native windows.
+ * @param instanceId (ProviderInstanceId) Selected instance; providers (readonly ServerProvider[]) are current instances; sources (UsageLimitSourceSnapshots) are quota snapshots.
+ * @param now (number) Timestamp in milliseconds; model (string | null) filters native pools.
+ * @returns (UsageLimitsReport | null) Readable quotas or null when unsupported.
+ */
 export function collectProviderUsageLimits(
   instanceId: ProviderInstanceId,
   providers: readonly ServerProvider[],
@@ -1061,6 +1127,7 @@ export function collectProviderUsageLimits(
     });
   }
   for (const source of shownHubs) {
+    if (source.kind === "antigravity-desktop") continue;
     const matching = source.accounts.filter(routes);
     for (const account of matching) {
       const key = resolveKey(account);
@@ -1086,6 +1153,32 @@ export function collectProviderUsageLimits(
     }
     if (source.error && (matching.length > 0 || source.accounts.length === 0)) {
       notices.push(`${source.label}: ${source.error}`);
+    }
+  }
+  for (const source of sources) {
+    if (source.kind !== "antigravity-desktop" || source.error) continue;
+    for (const account of source.quotaAccounts ?? []) {
+      if (account.providerInstanceId !== instanceId) continue;
+      const windows = account.windows
+        .filter(
+          (window) =>
+            model === null || window.modelIds === undefined || window.modelIds.includes(model),
+        )
+        .map((window) => ({
+          id: window.id,
+          kind: window.kind,
+          label: window.label,
+          usedPercent: window.usedPercent,
+          ...(window.resetsAt ? { resetsAt: window.resetsAt } : {}),
+        }));
+      if (windows.length === 0) continue;
+      accounts.push({
+        id: `${source.id}:${account.id}`,
+        driver: selected.driver,
+        label: account.label,
+        sourceLabel: source.label,
+        limits: { checkedAt: source.checkedAt, windows },
+      });
     }
   }
   return { createdAt: DateTime.formatIso(DateTime.makeUnsafe(now)), accounts, notices };

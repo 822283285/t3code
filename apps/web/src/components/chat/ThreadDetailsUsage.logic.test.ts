@@ -11,7 +11,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   poolSources,
   resolveThreadDetailsLimits,
-  resolveThreadHttpQuotas,
+  resolveThreadQuotas,
 } from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
@@ -150,7 +150,7 @@ describe("resolveThreadDetailsLimits", () => {
   });
 });
 
-describe("resolveThreadHttpQuotas", () => {
+describe("resolveThreadQuotas", () => {
   it("shows only the quota accounts bound to the thread's provider instance", () => {
     const window = { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 } as const;
     const source: UsageLimitSourceSnapshot = {
@@ -170,9 +170,42 @@ describe("resolveThreadHttpQuotas", () => {
         },
       ],
     };
+    expect(resolveThreadQuotas(instanceId, [source]).map((quota) => quota.accountLabel)).toEqual([
+      "Work plan",
+    ]);
+    expect(resolveThreadQuotas(null, [source])).toEqual([]);
+    const desktop: UsageLimitSourceSnapshot = {
+      ...source,
+      id: UsageLimitSourceId.make("antigravity-desktop"),
+      kind: "antigravity-desktop",
+      quotaAccounts: [
+        {
+          id: "desktop",
+          label: "Desktop plan",
+          providerInstanceId: instanceId,
+          windows: [
+            {
+              ...window,
+              id: "gemini",
+              modelIds: ["gemini-pro"],
+              resetsAt: "2026-11-01T00:00:00.000Z",
+            },
+            {
+              ...window,
+              id: "claude",
+              modelIds: ["claude-sonnet"],
+              estimate: { status: "ready", samples: 3, remainingUsd: 10 },
+            },
+          ],
+        },
+      ],
+    };
     expect(
-      resolveThreadHttpQuotas(instanceId, [source]).map((quota) => quota.accountLabel),
-    ).toEqual(["Work plan"]);
-    expect(resolveThreadHttpQuotas(null, [source])).toEqual([]);
+      resolveThreadQuotas(instanceId, [desktop], "gemini-pro").map(({ window }) => window.id),
+    ).toEqual(["gemini"]);
+    expect(resolveThreadQuotas(instanceId, [desktop], null)).toEqual([]);
+    expect(resolveThreadQuotas(ProviderInstanceId.make("other"), [desktop], "gemini-pro")).toEqual(
+      [],
+    );
   });
 });

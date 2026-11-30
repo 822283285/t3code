@@ -3,6 +3,7 @@ import type {
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
+  UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
@@ -21,6 +22,50 @@ import {
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+/** Translate only the native reader's fixed safe errors, never arbitrary upstream text. */
+const NATIVE_QUOTA_ERROR_COPY: ReadonlyMap<string, string> = new Map([
+  [
+    "Antigravity desktop quota is supported only on macOS.",
+    msg("Antigravity desktop quota is supported only on macOS."),
+  ],
+  [
+    "Open Antigravity with remote debugging enabled to read its quota.",
+    msg("Open Antigravity with remote debugging enabled to read its quota."),
+  ],
+  [
+    "Could not connect to the running Antigravity desktop app.",
+    msg("Could not connect to the running Antigravity desktop app."),
+  ],
+  [
+    "Sign in to the Antigravity desktop app to read its quota.",
+    msg("Sign in to the Antigravity desktop app to read its quota."),
+  ],
+  [
+    "This Antigravity desktop version does not expose its quota.",
+    msg("This Antigravity desktop version does not expose its quota."),
+  ],
+  [
+    "The Antigravity desktop app returned an unreadable quota.",
+    msg("The Antigravity desktop app returned an unreadable quota."),
+  ],
+]);
+
+/**
+ * Resolve a native reader's fixed error without translating arbitrary remote error bodies.
+ * @param source - A validated quota source snapshot.
+ * @param resolve - The client's translation function.
+ * @returns The translated safe error, or the existing source error text.
+ */
+export function usageLimitSourceError(
+  source: UsageLimitSourceSnapshot,
+  resolve: MFunctionType = mFallback,
+): string | undefined {
+  if (!source.error) return undefined;
+  return source.kind === "antigravity-desktop"
+    ? resolve(NATIVE_QUOTA_ERROR_COPY.get(source.error) ?? source.error)
+    : source.error;
+}
 
 const CURSOR_USAGE_WINDOW_COPY: Readonly<
   Record<string, { readonly label: string; readonly description: string }>
@@ -79,7 +124,9 @@ export function limitsNotice(
   if (limits.unavailable?.reason === "probeFailed") {
     return limits.unavailable.message ?? resolve(msg("Could not read limits."));
   }
-  return limits.windows.length === 0 ? resolve(msg("No limits reported.")) : null;
+  return limits.windows.length === 0 && !limits.absolute?.length
+    ? resolve(msg("No limits reported."))
+    : null;
 }
 
 /** @public */
@@ -109,7 +156,8 @@ export function collectLimitNotices(
     }
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
       if (source.error) {
-        notices.add(`${label(environmentLabel, source.label)}: ${source.error}`);
+        const error = usageLimitSourceError(source, resolve);
+        notices.add(`${label(environmentLabel, source.label)}: ${error}`);
       } else if (source.accounts.length === 0 && source.unreadProviders?.length) {
         notices.add(
           resolve(
@@ -120,8 +168,9 @@ export function collectLimitNotices(
           ),
         );
       } else if (
-        (source.kind === "http" ? (source.quotaAccounts?.length ?? 0) : source.accounts.length) ===
-        0
+        (source.kind === "http" || source.kind === "antigravity-desktop"
+          ? (source.quotaAccounts?.length ?? 0)
+          : source.accounts.length) === 0
       ) {
         notices.add(
           resolve(

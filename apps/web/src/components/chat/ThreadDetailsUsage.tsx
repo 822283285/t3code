@@ -35,7 +35,7 @@ import {
   nextPoolReset,
   poolSources,
   resolveThreadDetailsLimits,
-  resolveThreadHttpQuotas,
+  resolveThreadQuotas,
 } from "./ThreadDetailsUsage.logic";
 
 const PACE_LABEL: Record<LimitPace, string> = {
@@ -60,7 +60,11 @@ function limitTone(left: number): UsageTone {
   return null;
 }
 
-/** The selected provider's limit windows. Each row reads as room left and opens the usage page. */
+/**
+ * Displays the selected provider's authoritative limits and explicitly bound quota windows.
+ * @param props (object) Environment, CLI instance, selected model, providers, and quota sources.
+ * @returns (React.JSX.Element|null) Real percentages and reset details linking to the Limits page.
+ */
 export function ThreadDetailsUsage({
   environmentId,
   providerInstanceId,
@@ -72,7 +76,7 @@ export function ThreadDetailsUsage({
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const resolved = resolveThreadDetailsLimits(providerInstanceId, model, providers, sources, now);
-  const quotas = resolveThreadHttpQuotas(providerInstanceId, sources);
+  const quotas = resolveThreadQuotas(providerInstanceId, sources, model);
   if (!resolved && quotas.length === 0) return null;
 
   return (

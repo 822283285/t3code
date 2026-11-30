@@ -15,11 +15,18 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";
+import { AntigravityDesktopQuotaSettings } from "./AntigravityDesktopQuotaSettings";
 import { useSearchableSetting } from "./settingsSearch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
+/** Product name of the supported quota hub. */
 const CLI_PROXY_NAME = "CLI Proxy";
 
+/**
+ * Renders native quota controls and the environment's saved HTTP quota sources.
+ * @param props (object) Environment identity, existing HTTP sources, and edit access.
+ * @returns (React.JSX.Element) Usage source settings and the add-source dialog when requested.
+ */
 export function UsageProviderSettings({
   environmentId,
   environmentLabel,
@@ -56,34 +63,31 @@ export function UsageProviderSettings({
           ) : null
         }
       >
-        {entries.length === 0 ? (
-          <SettingsRow title={gt("No usage sources configured.")} />
-        ) : (
-          entries.map(([id, source]) => {
-            const kindLabel = source.kind === "http" ? gt("HTTP quota source") : CLI_PROXY_NAME;
-            const label = source.label?.trim() || source.url;
-            return (
-              <SettingsRow
-                key={id}
-                title={label}
-                description={
-                  <span className="break-all">
-                    {source.enabled ? kindLabel : gt("{name} · Disabled", { name: kindLabel })}
-                    {label !== source.url ? ` · ${source.url}` : ""}
-                  </span>
-                }
-                control={
-                  !readOnly ? (
-                    <RemoveUsageProviderButton
-                      label={label}
-                      onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
-                    />
-                  ) : null
-                }
-              />
-            );
-          })
-        )}
+        <AntigravityDesktopQuotaSettings environmentId={environmentId} readOnly={readOnly} />
+        {entries.map(([id, source]) => {
+          const kindLabel = source.kind === "http" ? gt("HTTP quota source") : CLI_PROXY_NAME;
+          const label = source.label?.trim() || source.url;
+          return (
+            <SettingsRow
+              key={id}
+              title={label}
+              description={
+                <span className="break-all">
+                  {source.enabled ? kindLabel : gt("{name} · Disabled", { name: kindLabel })}
+                  {label !== source.url ? ` · ${source.url}` : ""}
+                </span>
+              }
+              control={
+                !readOnly ? (
+                  <RemoveUsageProviderButton
+                    label={label}
+                    onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
+                  />
+                ) : null
+              }
+            />
+          );
+        })}
       </SettingsSection>
       {adding && !readOnly ? (
         <AddUsageLimitSourceDialog
