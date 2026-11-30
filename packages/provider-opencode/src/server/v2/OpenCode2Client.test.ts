@@ -405,6 +405,15 @@ describe("OpenCode2Client usage limits", () => {
       assert.include(first?.windows[3]?.label ?? "", "Shared");
       assert.include(first?.windows[4]?.label ?? "", "Model A");
       assert.deepStrictEqual(first?.windows[4]?.modelIds, ["opencode/a"]);
+      assert.deepStrictEqual(first?.windows[3]?.absolute, [
+        { unit: "USD", used: 15, total: 20, remaining: 5 },
+      ]);
+      assert.deepStrictEqual(first?.windows[4]?.absolute, [
+        { unit: "USD", used: 12, total: 10, remaining: 0 },
+      ]);
+      assert.deepStrictEqual(first?.windows[5]?.absolute, [
+        { unit: "USD", used: 2, total: 10, remaining: 8 },
+      ]);
       assert.strictEqual(first?.windows[3]?.modelIds, undefined);
       assert.deepStrictEqual(first?.windows[3]?.providerIds, ["opencode", "console-custom"]);
       assert.deepStrictEqual(first?.windows[7]?.modelIds, []);

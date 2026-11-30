@@ -21,6 +21,43 @@ const weekly = {
 const published = { checkedAt, windows: [session, weekly] };
 
 describe("applyUsageLimitsUpdate", () => {
+  it("updates account amounts without a window tick and preserves omitted monetary fields", () => {
+    const amounts = [{ unit: "credits", remaining: 10 }];
+    const previous = {
+      ...published,
+      absolute: amounts,
+      windows: [
+        { ...session, absolute: [{ unit: "USD", used: 2, total: 5, remaining: 3 }] },
+        weekly,
+      ],
+    };
+    expect(
+      applyUsageLimitsUpdate({ previous, checkedAt, update: { windows: [], absolute: amounts } }),
+    ).toBe(previous);
+    expect(
+      applyUsageLimitsUpdate({ previous, checkedAt, update: { windows: [], absolute: [] } })
+        ?.absolute,
+    ).toEqual([]);
+    const updated = applyUsageLimitsUpdate({
+      previous,
+      checkedAt,
+      update: { windows: [{ ...session, usedPercent: 50 }] },
+    });
+    expect(updated?.absolute).toEqual(amounts);
+    expect(updated?.windows[0]?.absolute).toEqual([
+      { unit: "USD", used: 2, total: 5, remaining: 3 },
+    ]);
+    expect(
+      applyUsageLimitsUpdate({
+        previous,
+        checkedAt,
+        update: {
+          windows: [{ ...session, absolute: [{ unit: "USD", used: 3, total: 5, remaining: 2 }] }],
+        },
+      })?.windows[0]?.absolute?.[0]?.used,
+    ).toBe(3);
+  });
+
   it("returns the published object itself when no window moved", () => {
     const next = applyUsageLimitsUpdate({
       previous: published,

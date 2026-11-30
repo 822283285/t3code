@@ -16,6 +16,33 @@ import {
 const checkedAt = "2026-07-18T10:00:00.000Z";
 
 describe("codexRateLimitsToLimits", () => {
+  it("keeps extra balances in credits at account level and merges credit-only sparse updates", () => {
+    const credits = { balance: "12.50", hasCredits: true, unlimited: false };
+    const snapshot = { credits, primary: { usedPercent: 20, windowDurationMins: 300 } };
+    const limits = codexRateLimitsToLimits({ checkedAt, snapshot });
+    expect(limits.absolute).toEqual([{ unit: "credits", remaining: 12.5 }]);
+    expect(limits.windows[0]?.absolute).toBeUndefined();
+    expect(codexRateLimitsToUpdate({ credits }, snapshot)).toBeUndefined();
+    expect(codexRateLimitsToUpdate({ credits: { ...credits, balance: "10" } }, snapshot)).toEqual({
+      windows: [],
+      absolute: [{ unit: "credits", remaining: 10 }],
+    });
+    expect(codexRateLimitsToUpdate({ credits: null }, snapshot)).toEqual({
+      windows: [],
+      absolute: [],
+    });
+    expect(mergeCodexRateLimits(snapshot, { primary: { usedPercent: 21 } })?.credits).toEqual(
+      credits,
+    );
+    expect(mergeCodexRateLimits(snapshot, { credits: null })?.credits).toBeNull();
+    for (const balance of ["unlimited", "-1", "", "Infinity"]) {
+      expect(
+        codexRateLimitsToLimits({ checkedAt, snapshot: { credits: { ...credits, balance } } })
+          .absolute,
+      ).toEqual([]);
+    }
+  });
+
   it("shows an Enterprise monthly credit allowance in reads and notifications without a duration", () => {
     const snapshot = {
       limitId: "codex",

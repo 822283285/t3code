@@ -657,6 +657,27 @@ describe("serverSettings helpers", () => {
     });
   });
 
+  it("replaces native quota settings so unbinding removes the previous account", () => {
+    const current = {
+      ...DEFAULT_SERVER_SETTINGS,
+      antigravityDesktopQuota: {
+        enabled: true,
+        binding: {
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          email: "native@test.dev",
+        },
+      },
+    };
+    expect(
+      applyServerSettingsPatch(current, { antigravityDesktopQuota: { enabled: true } })
+        .antigravityDesktopQuota,
+    ).toEqual({ enabled: true });
+    expect(
+      applyServerSettingsPatch(current, { antigravityDesktopQuota: { enabled: false } })
+        .antigravityDesktopQuota,
+    ).toEqual({ enabled: false });
+  });
+
   it("upserts and removes usageLimitSources per entry so concurrent edits cannot clobber", () => {
     const hubA = UsageLimitSourceId.make("cliproxy-a");
     const hubB = UsageLimitSourceId.make("cliproxy-b");

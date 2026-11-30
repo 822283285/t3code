@@ -3,6 +3,7 @@ import type {
   ProviderUsageLimitsUpdate,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
+  UsageQuotaAmount,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -37,6 +38,11 @@ const SpendMoney = Schema.Struct({
 });
 const decodeSpendBudget = Schema.decodeUnknownOption(
   Schema.Struct({ enabled: Schema.Boolean, used: SpendMoney, limit: SpendMoney }),
+);
+
+/** Optional extra-usage money metadata must identify both its currency and minor-unit scale. */
+const decodeExtraMoney = Schema.decodeUnknownOption(
+  Schema.Struct({ currency: Schema.NonEmptyString, decimal_places: Schema.Natural }),
 );
 
 export interface ClaudeScopedLimitNames {
@@ -93,7 +99,14 @@ function percentFromAmounts(used: number | null | undefined, limit: number | nul
   return Number.isFinite(percent) ? clampPercent(percent) : undefined;
 }
 
-function readSpendPercent(rateLimits: NonNullable<SDKControlGetUsageResponse["rate_limits"]>) {
+/**
+ * Keeps the official amount's unit, converting minor units only when its scale is explicit.
+ * @param rateLimits NonNullable<SDKControlGetUsageResponse["rate_limits"]>: Claude usage response.
+ * @returns Object or undefined: Spend percentage and authoritative UsageQuotaAmount values.
+ */
+function readSpendBudget(
+  rateLimits: NonNullable<SDKControlGetUsageResponse["rate_limits"]>,
+): { percent: number; absolute?: ReadonlyArray<UsageQuotaAmount> } | undefined {
   const spend = Option.getOrUndefined(
     decodeSpendBudget((rateLimits as { readonly spend?: unknown }).spend),
   );
@@ -105,15 +118,51 @@ function readSpendPercent(rateLimits: NonNullable<SDKControlGetUsageResponse["ra
     spend.used.exponent === spend.limit.exponent
   ) {
     const percent = percentFromAmounts(spend.used.amount_minor, spend.limit.amount_minor);
-    if (percent !== undefined) return percent;
+    const divisor = 10 ** spend.used.exponent;
+    if (percent !== undefined && Number.isFinite(divisor)) {
+      const used = spend.used.amount_minor / divisor;
+      const total = spend.limit.amount_minor / divisor;
+      return {
+        percent,
+        absolute: [
+          {
+            unit: spend.used.currency.trim().toUpperCase(),
+            used,
+            total,
+            remaining: Math.max(0, total - used),
+          },
+        ],
+      };
+    }
   }
 
   const extra = rateLimits.extra_usage;
   if (extra?.is_enabled !== true) return undefined;
   const percent = percentFromAmounts(extra.used_credits, extra.monthly_limit) ?? extra.utilization;
-  return typeof percent === "number" && Number.isFinite(percent) && percent >= 0
-    ? clampPercent(percent)
-    : undefined;
+  if (typeof percent !== "number" || !Number.isFinite(percent) || percent < 0) return undefined;
+  const money = Option.getOrUndefined(decodeExtraMoney(extra));
+  const currency = money?.currency.trim().toUpperCase();
+  const divisor = currency ? 10 ** money!.decimal_places : 1;
+  const used = extra.used_credits;
+  const total = extra.monthly_limit;
+  const absolute =
+    typeof used === "number" &&
+    Number.isFinite(used) &&
+    used >= 0 &&
+    typeof total === "number" &&
+    Number.isFinite(total) &&
+    total >= 0 &&
+    Number.isFinite(divisor)
+      ? [
+          {
+            unit: currency || "credits",
+            used: used / divisor,
+            total: total / divisor,
+            remaining: Math.max(0, (total - used) / divisor),
+          },
+        ]
+      : undefined;
+  return { percent: clampPercent(percent), ...(absolute === undefined ? {} : { absolute }) };
 }
 
 /**
@@ -183,7 +232,11 @@ export function claudeRateLimitEventToUpdate(
   return undefined;
 }
 
-/** get_usage percentages are already 0-100. */
+/**
+ * Maps get_usage's 0-100 percentages and explicitly denominated spend amounts.
+ * @param input object: SDK response and its observation time.
+ * @returns Object containing ServerProviderUsageLimits and ClaudeScopedLimitNames for streamed updates.
+ */
 export function claudeUsageResponseToLimits(input: {
   readonly response: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
   readonly checkedAt: string;
@@ -213,14 +266,15 @@ export function claudeUsageResponseToLimits(input: {
     );
     overageIncluded ??= entry.display_name;
   }
-  const spendPercent = readSpendPercent(response.rate_limits);
+  const spend = readSpendBudget(response.rate_limits);
   const extra = response.rate_limits.extra_usage;
-  if (spendPercent !== undefined) {
+  if (spend !== undefined) {
     windows.push({
       id: "monthly_spend",
       kind: "monthly",
       label: "Monthly spend",
-      usedPercent: spendPercent,
+      usedPercent: spend.percent,
+      ...(spend.absolute === undefined ? {} : { absolute: spend.absolute }),
     });
   }
   return {

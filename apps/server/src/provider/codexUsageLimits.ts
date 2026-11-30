@@ -3,6 +3,7 @@ import type {
   ServerProviderResetCredits,
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
+  UsageQuotaAmount,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -17,6 +18,11 @@ interface CodexRateLimitWindow {
 }
 
 export interface CodexRateLimitSnapshot {
+  readonly credits?: {
+    readonly balance?: string | null;
+    readonly hasCredits: boolean;
+    readonly unlimited: boolean;
+  } | null;
   readonly limitId?: string | null;
   readonly planType?: string | null;
   readonly rateLimitReachedType?: string | null;
@@ -26,6 +32,21 @@ export interface CodexRateLimitSnapshot {
     readonly remainingPercent: number;
     readonly resetsAt: number;
   } | null;
+}
+
+/**
+ * Preserves Codex's extra-credit balance separately from subscription windows and monetary units.
+ * @param snapshot CodexRateLimitSnapshot: Provider-reported optional credit balance.
+ * @returns ReadonlyArray<UsageQuotaAmount> | undefined: Credits, an explicit clear, or no sparse update.
+ */
+function creditAmounts(
+  snapshot: CodexRateLimitSnapshot,
+): ReadonlyArray<UsageQuotaAmount> | undefined {
+  if (snapshot.limitId && snapshot.limitId !== "codex") return undefined;
+  if (snapshot.credits === undefined) return undefined;
+  const balance = snapshot.credits?.balance?.trim();
+  const remaining = balance ? Number(balance) : Number.NaN;
+  return Number.isFinite(remaining) && remaining >= 0 ? [{ unit: "credits", remaining }] : [];
 }
 
 export interface CodexResetCreditsSummary {
@@ -113,6 +134,11 @@ function codexResetCreditsToContract(
   };
 }
 
+/**
+ * Maps official quota windows and keeps extra credits at the account level.
+ * @param input object: Account snapshots, reset-credit metadata, and observation time.
+ * @returns ServerProviderUsageLimits: Authoritative percentages and explicitly named raw units.
+ */
 export function codexRateLimitsToLimits(input: {
   readonly snapshot: CodexRateLimitSnapshot;
   readonly rateLimitsByLimitId?:
@@ -123,16 +149,25 @@ export function codexRateLimitsToLimits(input: {
   readonly checkedAt: string;
 }): ServerProviderUsageLimits {
   const resetCredits = codexResetCreditsToContract(input.resetCredits);
-  const windows = codexRateLimitsToWindows(input.rateLimitsByLimitId?.codex ?? input.snapshot);
+  const snapshot = input.rateLimitsByLimitId?.codex ?? input.snapshot;
+  const windows = codexRateLimitsToWindows(snapshot);
+  const absolute = creditAmounts(snapshot);
   return {
     ...makeUsageLimits({
       checkedAt: input.checkedAt,
       windows,
     }),
     ...(resetCredits ? { resetCredits } : {}),
+    ...(absolute === undefined ? {} : { absolute }),
   };
 }
 
+/**
+ * Emits only changed percentages or extra credits while preserving omitted notification fields.
+ * @param snapshot CodexRateLimitSnapshot: Latest sparse account notification.
+ * @param previous CodexRateLimitSnapshot | undefined: Previously received account values.
+ * @returns ProviderUsageLimitsUpdate | undefined: Changed official values, if present.
+ */
 export function codexRateLimitsToUpdate(
   snapshot: CodexRateLimitSnapshot,
   previous?: CodexRateLimitSnapshot,
@@ -149,7 +184,13 @@ export function codexRateLimitsToUpdate(
       existing.windowDurationMins !== window.windowDurationMins
     );
   });
-  return windows.length > 0 ? { windows } : undefined;
+  const absolute = creditAmounts(snapshot);
+  const absoluteChanged =
+    absolute !== undefined &&
+    JSON.stringify(absolute) !== JSON.stringify(previous && creditAmounts(previous));
+  return windows.length > 0 || absoluteChanged
+    ? { windows, ...(absoluteChanged ? { absolute } : {}) }
+    : undefined;
 }
 
 export function codexRateLimitsFailureMessage(error: CodexErrors.CodexAppServerError): string {
@@ -165,7 +206,12 @@ export function codexRateLimitsFailureMessage(error: CodexErrors.CodexAppServerE
   }
 }
 
-/** Rate-limit notifications are partial: omitted fields preserve earlier session values. */
+/**
+ * Merges partial notifications without erasing previously reported account balances or windows.
+ * @param previous CodexRateLimitSnapshot | undefined: Earlier account snapshot.
+ * @param update CodexRateLimitSnapshot: Sparse provider notification.
+ * @returns CodexRateLimitSnapshot | undefined: Merged main-account values.
+ */
 export function mergeCodexRateLimits(
   previous: CodexRateLimitSnapshot | undefined,
   update: CodexRateLimitSnapshot,
@@ -175,6 +221,7 @@ export function mergeCodexRateLimits(
   if (!previous) return update;
   return {
     ...previous,
+    ...(update.credits !== undefined ? { credits: update.credits } : {}),
     ...(update.limitId !== undefined ? { limitId: update.limitId } : {}),
     ...(update.planType !== undefined ? { planType: update.planType } : {}),
     ...(update.rateLimitReachedType !== undefined

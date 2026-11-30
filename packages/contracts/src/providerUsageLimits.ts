@@ -9,6 +9,26 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 
+/** An authoritative amount in the unit reported by the provider. */
+export const UsageQuotaAmount = Schema.Struct({
+  unit: TrimmedNonEmptyString,
+  used: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  total: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  remaining: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export type UsageQuotaAmount = typeof UsageQuotaAmount.Type;
+
+/** Locally calibrated API-equivalent quantities, never an official subscription balance. */
+export const UsageQuotaEstimate = Schema.Struct({
+  status: Schema.Literals(["collecting", "unavailable", "ready"]),
+  samples: NonNegativeInt,
+  totalTokens: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  remainingTokens: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  totalUsd: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  remainingUsd: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export type UsageQuotaEstimate = typeof UsageQuotaEstimate.Type;
+
 /** Stable per-provider ids let sparse updates merge with full probes. */
 export const ServerProviderUsageWindow = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -20,6 +40,8 @@ export const ServerProviderUsageWindow = Schema.Struct({
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   resetsAt: Schema.optional(IsoDateTime),
   windowDurationMins: Schema.optional(NonNegativeInt),
+  absolute: Schema.optional(Schema.Array(UsageQuotaAmount)),
+  estimate: Schema.optional(UsageQuotaEstimate),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;
 
@@ -47,6 +69,7 @@ export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 export const ServerProviderUsageLimits = Schema.Struct({
   checkedAt: IsoDateTime,
   windows: ForwardCompatibleArray(ServerProviderUsageWindow),
+  absolute: Schema.optional(Schema.Array(UsageQuotaAmount)),
   /** A $0 monthly spend cap has no percentage, so it cannot be a window. */
   zeroSpendCap: Schema.optional(Schema.Boolean),
   credentialFingerprint: Schema.optional(TrimmedNonEmptyString),
@@ -71,6 +94,7 @@ export type ServerProviderUsageLimits = typeof ServerProviderUsageLimits.Type;
 /** Partial updates merge windows by id; omitted windows remain unchanged. */
 export const ProviderUsageLimitsUpdate = Schema.Struct({
   windows: Schema.Array(ServerProviderUsageWindow),
+  absolute: Schema.optional(Schema.Array(UsageQuotaAmount)),
 });
 export type ProviderUsageLimitsUpdate = typeof ProviderUsageLimitsUpdate.Type;
 
@@ -97,6 +121,9 @@ export const HttpQuotaAccount = Schema.Struct({
       label: ServerProviderUsageWindow.fields.label,
       usedPercent: ServerProviderUsageWindow.fields.usedPercent,
       resetsAt: ServerProviderUsageWindow.fields.resetsAt,
+      modelIds: ServerProviderUsageWindow.fields.modelIds,
+      absolute: ServerProviderUsageWindow.fields.absolute,
+      estimate: ServerProviderUsageWindow.fields.estimate,
     }),
   ),
 });
@@ -108,7 +135,7 @@ export const HttpQuotaResponse = Schema.Struct({
 
 export const UsageLimitSourceSnapshot = Schema.Struct({
   id: UsageLimitSourceId,
-  kind: Schema.Literals(["cliproxy", "http"]),
+  kind: Schema.Literals(["cliproxy", "http", "antigravity-desktop"]),
   label: TrimmedNonEmptyString,
   /** Origin of the hub, which also serves the agents sent through it. */
   origin: Schema.optional(TrimmedNonEmptyString),
@@ -117,6 +144,7 @@ export const UsageLimitSourceSnapshot = Schema.Struct({
   checkedAt: IsoDateTime,
   accounts: ForwardCompatibleArray(UsageLimitSourceAccount),
   quotaAccounts: Schema.optional(ForwardCompatibleArray(HttpQuotaAccount)),
+  nativeAccountEmail: Schema.optional(TrimmedNonEmptyString),
   /** Hub provider names of enabled accounts that T3 Code cannot read. */
   unreadProviders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   error: Schema.optional(TrimmedNonEmptyString),

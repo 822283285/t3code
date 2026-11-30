@@ -995,6 +995,18 @@ export const UsageLimitSourceConfig = Schema.Struct({
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 
+/** Explicit consent to attribute the desktop account's quota to one CLI instance. */
+export const AntigravityDesktopQuotaSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  binding: Schema.optional(
+    Schema.Struct({
+      providerInstanceId: ProviderInstanceId,
+      email: TrimmedNonEmptyString,
+    }),
+  ),
+});
+export type AntigravityDesktopQuotaSettings = typeof AntigravityDesktopQuotaSettings.Type;
+
 export const TextGeneratorKind = Schema.Literals(["openaiCompatible", "anthropic"]);
 export type TextGeneratorKind = typeof TextGeneratorKind.Type;
 
@@ -1660,6 +1672,9 @@ export const ServerSettings = Schema.Struct({
   usageLimitSources: Schema.Record(UsageLimitSourceId, UsageLimitSourceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  antigravityDesktopQuota: AntigravityDesktopQuotaSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   textGenerators: Schema.Record(ProviderInstanceId, TextGeneratorConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2059,6 +2074,7 @@ export const ServerSettingsPatch = Schema.Struct({
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
   ),
+  antigravityDesktopQuota: Schema.optionalKey(AntigravityDesktopQuotaSettings),
   // Merge per entry like usageLimitSources; null removes an entry.
   textGenerators: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, Schema.NullOr(TextGeneratorConfig)),
@@ -2101,6 +2117,11 @@ function carriesProjectScripts(patch: ServerSettingsPatch): boolean {
   );
 }
 
+/**
+ * Determines the permissions needed to apply a server settings change.
+ * @param patch (ServerSettingsPatch) Proposed configuration changes.
+ * @returns (ReadonlyArray<AuthEnvironmentScope>) Required authority for every changed setting.
+ */
 export function requiredScopesForServerSettingsPatch(
   patch: ServerSettingsPatch,
 ): ReadonlyArray<AuthEnvironmentScope> {
@@ -2115,6 +2136,7 @@ export function requiredScopesForServerSettingsPatch(
       key === "providers" ||
       key === "providerInstances" ||
       key === "usageLimitSources" ||
+      key === "antigravityDesktopQuota" ||
       key === "textGenerators" ||
       key === "secretProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.

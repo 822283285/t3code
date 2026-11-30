@@ -49,18 +49,28 @@ export function makeUnavailableUsageLimits(input: {
   };
 }
 
+/**
+ * Merges sparse provider observations, including account amounts without changed windows.
+ * @param input object: Earlier snapshot, sparse update, and current observation time.
+ * @returns ServerProviderUsageLimits | undefined: Latest known quota values, preserving absent fields.
+ */
 export function applyUsageLimitsUpdate(input: {
   readonly previous: ServerProviderUsageLimits | undefined;
   readonly update: ProviderUsageLimitsUpdate;
   readonly checkedAt: string;
 }): ServerProviderUsageLimits | undefined {
   const { previous, update } = input;
-  if (update.windows.length === 0 || previous?.unavailable?.reason === "unsupported") {
+  if (
+    (update.windows.length === 0 && update.absolute === undefined) ||
+    previous?.unavailable?.reason === "unsupported"
+  ) {
     return previous;
   }
   const merged = new Map(previous?.windows.map((window) => [window.id, window] as const));
   // Codex repeats unchanged limits on token ticks; avoid allocating snapshots for no-ops.
-  let changed = false;
+  let changed =
+    update.absolute !== undefined &&
+    JSON.stringify(update.absolute) !== JSON.stringify(previous?.absolute);
   for (const window of update.windows) {
     const existing = merged.get(window.id);
     const next: ServerProviderUsageWindow = {
@@ -71,6 +81,12 @@ export function applyUsageLimitsUpdate(input: {
         : {}),
       ...(window.windowDurationMins === undefined && existing?.windowDurationMins !== undefined
         ? { windowDurationMins: existing.windowDurationMins }
+        : {}),
+      ...(window.absolute === undefined && existing?.absolute !== undefined
+        ? { absolute: existing.absolute }
+        : {}),
+      ...(window.estimate === undefined && existing?.estimate !== undefined
+        ? { estimate: existing.estimate }
         : {}),
     };
     if (existing === undefined || !usageWindowEquals(existing, next)) {
@@ -84,13 +100,21 @@ export function applyUsageLimitsUpdate(input: {
   const unavailable =
     previous === undefined ? { reason: "probeFailed" as const } : previous.unavailable;
   return {
+    ...previous,
     ...makeUsageLimits({ checkedAt: input.checkedAt, windows: merged.values() }),
+    ...(update.absolute === undefined ? {} : { absolute: update.absolute }),
     ...(previous?.resetCredits !== undefined ? { resetCredits: previous.resetCredits } : {}),
     ...(previous?.zeroSpendCap ? { zeroSpendCap: true } : {}),
     ...(unavailable !== undefined ? { unavailable } : {}),
   };
 }
 
+/**
+ * Detects changed quota values without allocating a replacement for identical token ticks.
+ * @param a ServerProviderUsageWindow: Published window.
+ * @param b ServerProviderUsageWindow: Newly merged window.
+ * @returns boolean: Whether all observable window fields are unchanged.
+ */
 function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageWindow): boolean {
   return (
     a.id === b.id &&
@@ -108,10 +132,17 @@ function usageWindowEquals(a: ServerProviderUsageWindow, b: ServerProviderUsageW
         a.providerIds.length === b.providerIds.length &&
         a.providerIds.every((id, index) => id === b.providerIds?.[index]))) &&
     a.resetsAt === b.resetsAt &&
-    a.windowDurationMins === b.windowDurationMins
+    a.windowDurationMins === b.windowDurationMins &&
+    JSON.stringify(a.absolute) === JSON.stringify(b.absolute) &&
+    JSON.stringify(a.estimate) === JSON.stringify(b.estimate)
   );
 }
 
+/**
+ * Keeps newer streamed quota observations when an older asynchronous probe finishes.
+ * @param input object: Published and probed quota snapshots.
+ * @returns ServerProviderUsageLimits | undefined: Most recent authoritative values.
+ */
 export function resolveUsageLimitsAfterProbe(input: {
   readonly published: ServerProviderUsageLimits | undefined;
   readonly probed: ServerProviderUsageLimits | undefined;
@@ -127,7 +158,12 @@ export function resolveUsageLimitsAfterProbe(input: {
     !probed.unavailable &&
     Date.parse(published.checkedAt) > Date.parse(probed.checkedAt)
   ) {
-    return { ...probed, checkedAt: published.checkedAt, windows: published.windows };
+    return {
+      ...probed,
+      checkedAt: published.checkedAt,
+      windows: published.windows,
+      ...(published.absolute === undefined ? {} : { absolute: published.absolute }),
+    };
   }
   return probed;
 }

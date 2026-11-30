@@ -133,6 +133,7 @@ describe("claudeUsageResponseToLimits", () => {
     kind: "monthly",
     label: "Monthly spend",
     usedPercent: expect.closeTo(9.262, 10),
+    absolute: [{ unit: "USD", used: 46.31, total: 500, remaining: 453.69 }],
   };
 
   it("maps the captured Enterprise budget precisely, preferring spend beside rolling windows", () => {
@@ -196,7 +197,7 @@ describe("claudeUsageResponseToLimits", () => {
     };
     expect(
       claudeUsageResponseToLimits({ checkedAt, response: utilizationOnly }).limits.windows,
-    ).toEqual([monthlyWindow]);
+    ).toEqual([{ ...monthlyWindow, absolute: undefined }]);
   });
 
   it("flags a $0 cap instead of reporting a monthly window", () => {
@@ -213,6 +214,33 @@ describe("claudeUsageResponseToLimits", () => {
       windows: [],
       zeroSpendCap: true,
     });
+  });
+
+  it("preserves non-USD money and keeps credits when extra-usage currency is unknown", () => {
+    const euro = {
+      ...enterpriseResponse,
+      rate_limits: {
+        five_hour: null,
+        spend: {
+          enabled: true,
+          used: { amount_minor: 120, currency: "EUR", exponent: 2 },
+          limit: { amount_minor: 1000, currency: "EUR", exponent: 2 },
+        },
+      },
+    };
+    expect(
+      claudeUsageResponseToLimits({ checkedAt, response: euro }).limits.windows[0]?.absolute,
+    ).toEqual([{ unit: "EUR", used: 1.2, total: 10, remaining: 8.8 }]);
+    const unknownMoney = {
+      rate_limits_available: true,
+      rate_limits: {
+        extra_usage: { is_enabled: true, used_credits: 120, monthly_limit: 1000, utilization: 12 },
+      },
+    };
+    expect(
+      claudeUsageResponseToLimits({ checkedAt, response: unknownMoney }).limits.windows[0]
+        ?.absolute,
+    ).toEqual([{ unit: "credits", used: 120, total: 1000, remaining: 880 }]);
   });
 
   it("omits disabled budgets and refuses invalid money without an enabled fallback", () => {

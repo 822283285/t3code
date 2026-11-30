@@ -383,6 +383,12 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+/**
+ * Applies partial settings while respecting entry removals and whole-object replacements.
+ * @param current (ServerSettings) Current server configuration.
+ * @param rawPatch (ServerSettingsPatch) Authorized settings changes.
+ * @returns (ServerSettings) Updated configuration, including explicit quota unbinding.
+ */
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -402,6 +408,7 @@ export function applyServerSettingsPatch(
     worktreeCleanup: worktreeCleanupPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
+    antigravityDesktopQuota: antigravityDesktopQuotaPatch,
     textGenerators: textGeneratorsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
@@ -505,6 +512,9 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    ...(antigravityDesktopQuotaPatch === undefined
+      ? {}
+      : { antigravityDesktopQuota: antigravityDesktopQuotaPatch }),
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined

@@ -17,6 +17,7 @@ import {
   idleCompactionPatch,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -42,6 +43,22 @@ const decodeClientServerSettingsPatch = Schema.decodeUnknownSync(ClientServerSet
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
+
+it("requires provider authority to enable, bind, or disable native quota collection", () => {
+  expect(decodeServerSettings({}).antigravityDesktopQuota).toEqual({ enabled: false });
+  for (const antigravityDesktopQuota of [
+    { enabled: true },
+    { enabled: false },
+    {
+      enabled: true,
+      binding: { providerInstanceId: ProviderInstanceId.make("antigravity"), email: "a@test.dev" },
+    },
+  ]) {
+    expect(requiredScopesForServerSettingsPatch({ antigravityDesktopQuota })).toEqual([
+      "providers:manage",
+    ]);
+  }
+});
 
 it("drops theme defaults from a client's settings patch", () => {
   expect(

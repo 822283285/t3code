@@ -22,7 +22,7 @@ const BudgetModel = Schema.Struct({
   providerID: Schema.String,
   modelID: Schema.String,
   name: Schema.String,
-  spent: Schema.optionalKey(Schema.Finite),
+  spent: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
 });
 // Decode only fields needed by T3, independently of the pinned 2.0 client.
 const ResponseBody = Schema.Struct({
@@ -38,8 +38,8 @@ const ResponseBody = Schema.Struct({
       budgets: Schema.Array(
         Schema.Struct({
           id: Schema.String,
-          limit: Schema.Finite,
-          spent: Schema.Finite,
+          limit: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+          spent: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
           scope: Schema.Literals(["each", "combined"]),
           per: Schema.Literals(["set", "model"]),
           coverage: Schema.Literals(["all", "models"]),
@@ -68,7 +68,11 @@ const resetTime = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 const budgetPercent = (spent: number, limit: number) =>
   limit <= 0 ? 100 : clampPercent((spent / limit) * 100);
 
-/** Undefined alone permits the legacy credential reader; null data is authoritative. */
+/**
+ * Reads workspace quota; Console spent/limit are USD (OpenCode core's Money.USD values).
+ * @param directory string | undefined: Location whose Console workspace should be queried.
+ * @returns Effect.Effect<ServerProviderUsageLimits | undefined>: Official windows, or undefined for legacy endpoints.
+ */
 export const readServerUsageLimits = Effect.fn("OpenCode2Client.usageLimits")(function* (
   directory: string | undefined,
 ) {
@@ -157,12 +161,22 @@ export const readServerUsageLimits = Effect.fn("OpenCode2Client.usageLimits")(fu
         budget.models.every((model) => model.spent !== undefined)
       ) {
         for (const model of budget.models) {
+          /** This branch contains complete per-model USD counters from the Console. */
+          const spent = model.spent ?? budget.spent;
           windows.push({
             id: `budget_${budget.id}_${model.providerID}_${model.modelID}`,
             kind: "other",
             label: `Console · ${scope} · ${model.name}`,
             modelIds: [`${model.providerID}/${model.modelID}`],
-            usedPercent: budgetPercent(model.spent ?? budget.spent, budget.limit),
+            usedPercent: budgetPercent(spent, budget.limit),
+            absolute: [
+              {
+                unit: "USD",
+                used: spent,
+                total: budget.limit,
+                remaining: Math.max(0, budget.limit - spent),
+              },
+            ],
             resetsAt: resetTime(budget.resetsAt),
           });
         }
@@ -180,6 +194,14 @@ export const readServerUsageLimits = Effect.fn("OpenCode2Client.usageLimits")(fu
                 }
               : { providerIds: consoleProviders }),
           usedPercent: budgetPercent(budget.spent, budget.limit),
+          absolute: [
+            {
+              unit: "USD",
+              used: budget.spent,
+              total: budget.limit,
+              remaining: Math.max(0, budget.limit - budget.spent),
+            },
+          ],
           resetsAt: resetTime(budget.resetsAt),
         });
       }
