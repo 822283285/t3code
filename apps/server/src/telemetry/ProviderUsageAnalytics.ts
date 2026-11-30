@@ -25,6 +25,7 @@ import {
   getModelSelectionStringOptionValue,
 } from "@t3tools/shared/model";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as QuotaEstimates from "../usage/QuotaEstimates.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 
@@ -401,6 +402,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const analytics = yield* AnalyticsService.AnalyticsService;
     const registry = yield* ProviderRegistry.ProviderRegistry;
+    const quotaEstimates = yield* QuotaEstimates.QuotaEstimates;
     const ledger = new RequestUsageLedger();
     const labeler = Effect.map(
       registry.getProviders,
@@ -409,17 +411,38 @@ export const layer = Layer.effect(
           modelLabel(providers, driver, model),
     );
     return {
-      runStarted: Effect.fn("ProviderTurnAnalytics.runStarted")((input) =>
-        Effect.sync(() => ledger.start(input.runId, input.driver, input.context)),
-      ),
+      /**
+       * Identifies local work before its provider can stream quota consumption.
+       * @param input Object: RunId, driver and ProviderTurnAnalyticsContext at dispatch.
+       * @returns Effect.Effect<void>: Registered local quota activity and request ledger.
+       */
+      runStarted: Effect.fn("ProviderTurnAnalytics.runStarted")(function* (input) {
+        yield* quotaEstimates.runStarted({
+          runId: input.runId,
+          instanceId: input.context.modelSelection.instanceId,
+        });
+        ledger.start(input.runId, input.driver, input.context);
+      }),
+      /**
+       * Retains local calibration when anonymous telemetry is disabled.
+       * @param report ProviderTurnReport: Terminal turn with instance attribution.
+       * @returns Effect.Effect<void>: Local quota observation and independent analytics delivery.
+       */
       turnCompleted: Effect.fn("ProviderTurnAnalytics.turnCompleted")(function* (report) {
+        yield* quotaEstimates.recordTurn(report);
         ledger.add(report);
         yield* analytics.record(
           "provider.turn.completed",
           providerTurnProperties(report, yield* labeler),
         );
       }),
+      /**
+       * Finishes local quota matching independently of anonymous analytics delivery.
+       * @param report RunSettledReport: Terminal request lifecycle and completion timestamp.
+       * @returns Effect.Effect<void>: Reconciled quota observations and request analytics.
+       */
       runSettled: Effect.fn("ProviderTurnAnalytics.runSettled")(function* (report) {
+        yield* quotaEstimates.runSettled(report.runId);
         const properties = ledger.settle(report, yield* labeler);
         if (properties !== undefined) {
           yield* analytics.record("provider.request.completed", properties);

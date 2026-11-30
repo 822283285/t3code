@@ -2,9 +2,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import {
   ProviderDriverKind,
+  ProviderInstanceId,
   SecretProviderId,
   ServerConfigStreamEvent,
+  ServerProvider,
   UsageLimitSourceId,
+  type AntigravityDesktopQuotaSettings,
   type ServerProviderUsageWindow,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
@@ -19,14 +22,32 @@ import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AntigravityDesktopQuota from "./AntigravityDesktopQuota.ts";
+import * as QuotaEstimates from "./QuotaEstimates.ts";
 import * as UsageLimitSources from "./UsageLimitSources.ts";
 
 const encodeConfigEvent = Schema.encodeSync(ServerConfigStreamEvent);
 
+/** Existing external-source tests prohibit native collection and leave their quota windows unchanged. */
+const makeExternalSources = UsageLimitSources.make.pipe(
+  Effect.provide([
+    Layer.mock(AntigravityDesktopQuota.AntigravityDesktopQuota)({
+      read: () => Effect.die("Unexpected desktop quota collection"),
+    }),
+    Layer.mock(QuotaEstimates.QuotaEstimates)({
+      decorateWindows: ({ windows }) => Effect.succeed(windows),
+    }),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({
+      getProviders: Effect.succeed([]),
+    }),
+  ]),
+);
+
 it.effect("keeps malformed source URLs encodable for config subscribers", () =>
   Effect.gen(function* () {
-    const sources = yield* UsageLimitSources.make;
+    const sources = yield* makeExternalSources;
     yield* sources.refresh;
     const snapshots = yield* sources.current;
     expect(snapshots.map((source) => source.label)).toEqual([
@@ -142,7 +163,7 @@ it.effect("publishes validated HTTP quotas as display-only accounts", () => {
     }),
   );
   return Effect.gen(function* () {
-    const sources = yield* UsageLimitSources.make;
+    const sources = yield* makeExternalSources;
     yield* sources.refresh;
     const [snapshot] = yield* sources.current;
     expect(snapshot).toMatchObject({ kind: "http", accounts: [], quotaAccounts: accounts });
@@ -192,7 +213,7 @@ it.effect("reads a management key from its secret provider", () => {
     reference,
   });
   return Effect.gen(function* () {
-    const sources = yield* UsageLimitSources.make;
+    const sources = yield* makeExternalSources;
     const snapshots = yield* sources.streamChanges.pipe(
       Stream.filter((next) => next.length > 0),
       Stream.runHead,
@@ -256,7 +277,7 @@ it.effect("keeps an account's last good reading when the hub's next read of it i
   let workspace = "account-a";
   let listsIdentity = true;
   const readAccount = Effect.gen(function* () {
-    const sources = yield* UsageLimitSources.make;
+    const sources = yield* makeExternalSources;
     return Effect.gen(function* () {
       yield* sources.refresh;
       const [source] = yield* sources.current;
@@ -351,6 +372,246 @@ it.effect("keeps an account's last good reading when the hub's next read of it i
     ]),
   );
 });
+
+/** A confirmed CLI instance used only by synthetic native-source tests. */
+const NATIVE_INSTANCE_ID = ProviderInstanceId.make("native-antigravity");
+/** The native collector's current account, distinct from every unrelated source fixture. */
+const NATIVE_EMAIL = "current@example.test";
+/** One native Gemini pool, with no inferred model or absolute balance in the collector response. */
+const NATIVE_WINDOWS: ReadonlyArray<ServerProviderUsageWindow> = [
+  {
+    id: "gemini:5h",
+    kind: "session",
+    label: "Gemini (5h)",
+    usedPercent: 25,
+    resetsAt: "2026-12-01T00:00:00.000Z",
+  },
+];
+/** The explicit user consent that permits attributing the desktop account to one CLI instance. */
+const NATIVE_SETTINGS: AntigravityDesktopQuotaSettings = {
+  enabled: true,
+  binding: { providerInstanceId: NATIVE_INSTANCE_ID, email: NATIVE_EMAIL },
+};
+/** A schema-valid cached registry snapshot, with a model the native Gemini pool can attribute. */
+const NATIVE_PROVIDER = Schema.decodeSync(ServerProvider)({
+  instanceId: NATIVE_INSTANCE_ID,
+  driver: "antigravity",
+  enabled: true,
+  installed: true,
+  version: "2.0.1",
+  status: "ready",
+  auth: { status: "authenticated", email: NATIVE_EMAIL },
+  checkedAt: "2026-11-30T00:00:00.000Z",
+  models: [{ slug: "gemini-native", name: "Gemini Native", isCustom: false, capabilities: null }],
+});
+
+/**
+ * @param options (object) Native consent settings and cached CLI registry snapshots for this fixture.
+ * @returns (Effect.Effect) The real source service, test settings, and controllable external peers.
+ */
+const makeNativeSources = Effect.fn("UsageLimitSourcesTest.makeNativeSources")(
+  function* (options: {
+    readonly settings?: AntigravityDesktopQuotaSettings;
+    readonly providers?: ReadonlyArray<ServerProvider>;
+  }) {
+    let email = NATIVE_EMAIL;
+    let fail = false;
+    let reads = 0;
+    const decorations: Array<QuotaEstimates.DecorateQuotaWindowsInput> = [];
+    const settings = yield* ServerSettings.ServerSettingsService;
+    const sources = yield* UsageLimitSources.make.pipe(
+      Effect.provide([
+        Layer.mock(AntigravityDesktopQuota.AntigravityDesktopQuota)({
+          read: () =>
+            Effect.suspend(() => {
+              reads++;
+              return fail
+                ? Effect.fail(
+                    new AntigravityDesktopQuota.AntigravityDesktopQuotaError({
+                      reason: "clientUnavailable",
+                    }),
+                  )
+                : Effect.succeed({ email, windows: NATIVE_WINDOWS });
+            }),
+        }),
+        Layer.mock(QuotaEstimates.QuotaEstimates)({
+          decorateWindows: (input) =>
+            Effect.sync(() => {
+              decorations.push(input);
+              return input.windows.map((window) => ({
+                ...window,
+                estimate: {
+                  status:
+                    input.instanceId === undefined || input.enabled === false
+                      ? ("unavailable" as const)
+                      : ("collecting" as const),
+                  samples: 0,
+                },
+              }));
+            }),
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(options.providers ?? [NATIVE_PROVIDER]),
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("Unexpected native-source HTTP request")),
+        ),
+        NodeCrypto.layer,
+      ]),
+    );
+    return {
+      sources,
+      settings,
+      decorations,
+      /** @returns (number) How many native reads the source service requested. */
+      reads: () => reads,
+      /** @param next (string) The next current desktop identity. @returns (void) Changes only the fake collector. */
+      setEmail: (next: string) => {
+        email = next;
+      },
+      /** @returns (void) Makes subsequent collector reads fail with a safe typed error. */
+      failReads: () => {
+        fail = true;
+      },
+    };
+  },
+  (effect, options) =>
+    effect.pipe(
+      Effect.provide(
+        ServerSettings.layerTest({
+          antigravityDesktopQuota: options.settings ?? NATIVE_SETTINGS,
+        }),
+      ),
+    ),
+);
+
+it.effect("does not collect or publish native quotas while desktop collection is disabled", () =>
+  Effect.gen(function* () {
+    const test = yield* makeNativeSources({ settings: { enabled: false } });
+    yield* test.sources.refresh;
+    expect(yield* test.sources.current).toEqual([]);
+    expect(test.reads()).toBe(0);
+    expect(test.decorations).toEqual([]);
+  }),
+);
+
+it.effect("attributes native quotas only to an enabled matching Antigravity login", () =>
+  Effect.gen(function* () {
+    for (const [options, linked] of [
+      [
+        {
+          settings: {
+            enabled: true,
+            binding: { providerInstanceId: NATIVE_INSTANCE_ID, email: "CURRENT@EXAMPLE.TEST" },
+          },
+        },
+        true,
+      ],
+      [{ providers: [{ ...NATIVE_PROVIDER, auth: { status: "authenticated" } }] }, true],
+      [{ settings: { enabled: true } }, false],
+      [
+        {
+          settings: {
+            enabled: true,
+            binding: { providerInstanceId: NATIVE_INSTANCE_ID, email: "other@example.test" },
+          },
+        },
+        false,
+      ],
+      [{ providers: [] }, false],
+      [{ providers: [{ ...NATIVE_PROVIDER, enabled: false }] }, false],
+      [
+        {
+          providers: [
+            { ...NATIVE_PROVIDER, auth: { status: "unauthenticated", email: NATIVE_EMAIL } },
+          ],
+        },
+        false,
+      ],
+      [{ providers: [{ ...NATIVE_PROVIDER, driver: ProviderDriverKind.make("codex") }] }, false],
+      [
+        {
+          providers: [
+            { ...NATIVE_PROVIDER, auth: { status: "authenticated", email: "other@example.test" } },
+          ],
+        },
+        false,
+      ],
+    ] as const) {
+      const test = yield* makeNativeSources(options);
+      yield* test.sources.refresh;
+      const [snapshot] = yield* test.sources.current;
+      expect(snapshot).toMatchObject({
+        id: "antigravity-desktop",
+        kind: "antigravity-desktop",
+        nativeAccountEmail: NATIVE_EMAIL,
+        accounts: [],
+      });
+      expect(snapshot?.error).toBeUndefined();
+      const account = snapshot?.quotaAccounts?.[0];
+      expect(account?.providerInstanceId).toBe(linked ? NATIVE_INSTANCE_ID : undefined);
+      expect(account?.windows[0]?.usedPercent).toBe(25);
+      expect(account?.windows[0]?.estimate?.status).toBe(linked ? "collecting" : "unavailable");
+      expect(account?.windows[0]?.modelIds).toEqual(linked ? ["gemini-native"] : undefined);
+      expect(test.decorations.at(-1)?.instanceId).toBe(linked ? NATIVE_INSTANCE_ID : undefined);
+    }
+  }),
+);
+
+it.effect.each(["disable", "unbind", "switchAccount", "collectionFailure"] as const)(
+  "withdraws native attribution and disables its old calibration after %s",
+  (transition) =>
+    Effect.gen(function* () {
+      const test = yield* makeNativeSources({});
+      yield* test.sources.refresh;
+      expect((yield* test.sources.current)[0]?.quotaAccounts?.[0]?.providerInstanceId).toBe(
+        NATIVE_INSTANCE_ID,
+      );
+      test.decorations.length = 0;
+      if (transition === "disable") {
+        yield* test.settings.updateSettings({ antigravityDesktopQuota: { enabled: false } });
+      } else if (transition === "unbind") {
+        yield* test.settings.updateSettings({ antigravityDesktopQuota: { enabled: true } });
+      } else if (transition === "switchAccount") {
+        test.setEmail("other@example.test");
+      } else {
+        test.failReads();
+      }
+      yield* test.sources.refresh;
+      const snapshots = yield* test.sources.current;
+      expect(test.decorations).toContainEqual({
+        accountKey: `antigravity-desktop:${NATIVE_EMAIL}`,
+        instanceId: NATIVE_INSTANCE_ID,
+        windows: [],
+        enabled: false,
+      });
+      if (transition === "disable") {
+        expect(snapshots).toEqual([]);
+      } else if (transition === "collectionFailure") {
+        expect(snapshots[0]?.error).toBe(
+          "Could not connect to the running Antigravity desktop app.",
+        );
+        expect(snapshots[0]?.quotaAccounts).toBeUndefined();
+        expect(snapshots[0]?.nativeAccountEmail).toBeUndefined();
+      } else {
+        const account = snapshots[0]?.quotaAccounts?.[0];
+        expect(account?.providerInstanceId).toBeUndefined();
+        expect(account?.windows[0]?.estimate?.status).toBe("unavailable");
+        expect(snapshots[0]?.nativeAccountEmail).toBe(
+          transition === "switchAccount" ? "other@example.test" : NATIVE_EMAIL,
+        );
+      }
+    }),
+);
 
 const NOW = Date.parse("2026-11-13T12:00:00.000Z");
 const at = (hours: number) => DateTime.formatIso(DateTime.makeUnsafe(NOW + hours * 3_600_000));

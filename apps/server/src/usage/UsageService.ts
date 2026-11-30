@@ -51,6 +51,8 @@ import {
   createOverrideRateTable,
   isUnlistedModel,
   parseRateTable,
+  priceUsage as priceRecordUsage,
+  type PricedRecord,
   type RateTable,
 } from "./usagePricing.ts";
 import {
@@ -168,6 +170,10 @@ export class UsageService extends Context.Service<
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
+    /** Prices fresh quota samples with known rates; missing rates remain unknown. */
+    readonly priceUsage: (
+      record: PricedRecord,
+    ) => Effect.Effect<number | undefined, UsageReadError>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -362,6 +368,22 @@ export const make = Effect.gen(function* () {
         }),
     ),
   );
+
+  /**
+   * Prices one fresh token sample without starting a network request in turn ingestion.
+   * @param record PricedRecord: Token categories and the observed model to price.
+   * @returns Effect.Effect<number | undefined, UsageReadError>: API-equivalent USD, or unknown.
+   */
+  const priceUsage = Effect.fn("UsageService.priceUsage")(function* (record: PricedRecord) {
+    yield* loadSavedRates;
+    const settings = yield* readSettings;
+    const priced = priceRecordUsage(
+      rates,
+      record,
+      createOverrideRateTable(settings.usagePriceOverrides),
+    );
+    return priced.costSource === "unpriced" ? undefined : priced.costUsd;
+  });
 
   // Only enabled instances, and only those the user allowed; the rest are never read.
   const usageInstances = Effect.fn("UsageService.usageInstances")(function* <Config>(
@@ -1309,7 +1331,7 @@ export const make = Effect.gen(function* () {
     return yield* Deferred.await(deferred);
   });
 
-  return { readSummary, refreshRates, awaitPersisted } as const;
+  return { readSummary, refreshRates, priceUsage, awaitPersisted } as const;
 });
 
 export const layer = Layer.effect(UsageService, make);

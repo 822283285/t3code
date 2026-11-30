@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as QuotaEstimates from "../usage/QuotaEstimates.ts";
 import * as AnalyticsService from "./AnalyticsService.ts";
 import { modelLabel } from "./ProviderDimensions.ts";
 import {
@@ -120,6 +121,11 @@ describe("provider usage reporting", () => {
             }),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Effect.succeed(providers),
+            }),
+            Layer.mock(QuotaEstimates.QuotaEstimates)({
+              runStarted: () => Effect.void,
+              runSettled: () => Effect.void,
+              recordTurn: () => Effect.void,
             }),
           ),
         ),

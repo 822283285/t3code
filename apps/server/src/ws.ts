@@ -311,6 +311,7 @@ import {
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import * as QuotaEstimates from "./usage/QuotaEstimates.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -1555,6 +1556,7 @@ export const layerWsRpc = (
             );
       const usage = yield* UsageService.UsageService;
       const usageLimitSources = yield* UsageLimitSources.UsageLimitSources;
+      const quotaEstimates = yield* QuotaEstimates.QuotaEstimates;
       const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
       const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
       const repositoryIdentityResolver =
@@ -1889,7 +1891,9 @@ export const layerWsRpc = (
         readonly catalogDigests?: boolean;
       }) {
         const keybindingsConfig = yield* keybindings.loadConfigState;
-        const currentProviders = yield* providerRegistry.getProviders;
+        const currentProviders = yield* providerRegistry.getProviders.pipe(
+          Effect.flatMap(quotaEstimates.decorateProviders),
+        );
         const commandProviders = options.usageLimitsCommand
           ? withUsageLimitsCommands(currentProviders, yield* usageLimitSources.current)
           : currentProviders;
@@ -2616,10 +2620,7 @@ export const layerWsRpc = (
             }
             if (input.limitsOnly === true) {
               yield* Effect.all(
-                [
-                  input.instanceId === undefined ? usageLimitSources.refresh : Effect.void,
-                  providerRegistry.refreshUsageLimits(input.instanceId),
-                ],
+                [usageLimitSources.refresh, providerRegistry.refreshUsageLimits(input.instanceId)],
                 { concurrency: "unbounded", discard: true },
               );
               return { providers: [] };
@@ -2681,6 +2682,7 @@ export const layerWsRpc = (
             if (input.omitProviders === true && (instanceId === undefined || cwd === undefined)) {
               return { providers: [] };
             }
+            providers = yield* quotaEstimates.decorateProviders(providers);
             if (input.workspaceSnapshotsOnDemand !== true) return { providers };
             const commandProviders =
               input.usageLimitsCommand === true
@@ -2917,7 +2919,9 @@ export const layerWsRpc = (
             settings: yield* serverSettings.getSettings,
             projectId,
             overrides: thread?.toolOverrides,
-            providers: yield* providerRegistry.getProviders,
+            providers: yield* providerRegistry.getProviders.pipe(
+              Effect.flatMap(quotaEstimates.decorateProviders),
+            ),
             cwd,
           });
         }),
@@ -3699,6 +3703,7 @@ export const layerWsRpc = (
                 (providers, sources) =>
                   usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
               ).pipe(
+                Stream.mapEffect(quotaEstimates.decorateProviders),
                 // Stripped before the de-dupe below, so snapshot-only changes send nothing.
                 Stream.mapEffect((commandProviders) =>
                   workspaceSnapshotsOnDemand

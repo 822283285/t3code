@@ -3343,6 +3343,21 @@ describe("UsageService", () => {
         const settingsService = yield* ServerSettings.ServerSettingsService;
         const service = yield* UsageService.make;
 
+        /** Fresh quota samples share the same prices but never treat a missing rate as zero dollars. */
+        const sample = {
+          model: "example-model",
+          speed: "standard" as const,
+          reportedCostUsd: null,
+          totals: {
+            uncachedInputTokens: 10,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 5,
+            reasoningTokens: 0,
+          },
+        };
+        assert.isUndefined(yield* service.priceUsage(sample));
+
         const original = yield* service.readSummary(WINDOW);
         assert.strictEqual(original.buckets[0]?.costUsd, 0);
         assert.strictEqual(original.buckets[0]?.unpricedRecords, 1);
@@ -3353,6 +3368,7 @@ describe("UsageService", () => {
           },
         });
         const overridden = yield* service.readSummary(WINDOW);
+        assert.closeTo((yield* service.priceUsage(sample)) ?? -1, 0.00006, 1e-12);
         assert.closeTo(overridden.buckets[0]?.costUsd ?? -1, 0.00006, 1e-12);
         assert.strictEqual(overridden.buckets[0]?.costSource, "modelPriced");
         assert.strictEqual(overridden.buckets[0]?.unpricedRecords, 0);

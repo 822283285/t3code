@@ -1,5 +1,6 @@
 import {
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
+  type AntigravityDesktopQuotaSettings,
   HttpQuotaResponse,
   UsageLimitSourceError,
   type UsageLimitSourceConsumeResetCreditInput,
@@ -8,7 +9,7 @@ import {
   type ServerSettings,
   UsageLimitSourceConfig,
   settingsSecretLiteral,
-  type UsageLimitSourceId,
+  UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
@@ -34,6 +35,12 @@ import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
 import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
+import * as AntigravityDesktopQuota from "./AntigravityDesktopQuota.ts";
+import * as QuotaEstimates from "./QuotaEstimates.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+
+/** The native reader is managed by settings, not an editable external HTTP source. */
+const DESKTOP_QUOTA_SOURCE_ID = UsageLimitSourceId.make("antigravity-desktop");
 
 const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
 const decodeHttpQuotaResponse = Effect.fn("UsageLimitSources.decodeHttpQuotaResponse")(function* (
@@ -134,6 +141,9 @@ export const make = Effect.gen(function* () {
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+  const desktopQuota = yield* AntigravityDesktopQuota.AntigravityDesktopQuota;
+  const quotaEstimates = yield* QuotaEstimates.QuotaEstimates;
+  const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const readManagementKey = Effect.fn("UsageLimitSources.readManagementKey")(function* (
     config: UsageLimitSourceConfig,
   ) {
@@ -145,6 +155,102 @@ export const make = Effect.gen(function* () {
     PubSub.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>(),
     PubSub.shutdown,
   );
+  let activeDesktopBinding:
+    | {
+        readonly accountKey: string;
+        readonly instanceId: NonNullable<
+          AntigravityDesktopQuotaSettings["binding"]
+        >["providerInstanceId"];
+      }
+    | undefined;
+
+  /** @returns An effect that invalidates a previously confirmed native calibration scope. */
+  const clearDesktopBinding = Effect.fn("UsageLimitSources.clearDesktopBinding")(function* () {
+    if (!activeDesktopBinding) return;
+    yield* quotaEstimates.decorateWindows({ ...activeDesktopBinding, windows: [], enabled: false });
+    activeDesktopBinding = undefined;
+  });
+
+  /**
+   * Read native quotas and attribute them only after the current desktop identity matches consent.
+   * @param config (AntigravityDesktopQuotaSettings) Collection consent and optional instance binding.
+   * @returns (UsageLimitSourceSnapshot) Native quota or an explicit safe collection failure.
+   */
+  const readDesktopSource = Effect.fn("UsageLimitSources.readDesktopSource")(function* (
+    config: AntigravityDesktopQuotaSettings,
+  ): Effect.fn.Return<UsageLimitSourceSnapshot> {
+    const base = {
+      id: DESKTOP_QUOTA_SOURCE_ID,
+      kind: "antigravity-desktop" as const,
+      label: "Antigravity Desktop",
+      checkedAt: DateTime.formatIso(yield* DateTime.now),
+      accounts: [],
+    };
+    const result = yield* desktopQuota.read().pipe(Effect.result);
+    if (result._tag === "Failure") {
+      yield* clearDesktopBinding();
+      return { ...base, error: result.failure.message };
+    }
+    const email = result.success.email.trim().toLowerCase();
+    const binding = config.binding;
+    const providers = yield* providerRegistry.getProviders;
+    const instance =
+      binding &&
+      providers.find(
+        (provider) =>
+          provider.instanceId === binding.providerInstanceId &&
+          provider.driver === "antigravity" &&
+          provider.enabled &&
+          provider.auth.status !== "unauthenticated" &&
+          binding.email.trim().toLowerCase() === email &&
+          (!provider.auth.email || provider.auth.email.trim().toLowerCase() === email),
+      );
+    const accountKey = `antigravity-desktop:${email}`;
+    if (
+      activeDesktopBinding &&
+      (!instance ||
+        activeDesktopBinding.instanceId !== instance.instanceId ||
+        activeDesktopBinding.accountKey !== accountKey)
+    ) {
+      yield* clearDesktopBinding();
+    }
+    if (instance) activeDesktopBinding = { accountKey, instanceId: instance.instanceId };
+    const scopedWindows = result.success.windows.map((window) => {
+      if (!instance) return window;
+      const pool = /claude|gpt/i.test(window.label)
+        ? /claude|gpt|sonnet|opus|fable/i
+        : /gemini/i.test(window.label)
+          ? /gemini|orchestrator/i
+          : /argon/i.test(window.label)
+            ? /argon/i
+            : null;
+      return {
+        ...window,
+        modelIds: pool
+          ? instance.models
+              .filter((model) => pool.test(`${model.slug} ${model.name}`))
+              .map((model) => model.slug)
+          : [],
+      };
+    });
+    const windows = yield* quotaEstimates.decorateWindows({
+      accountKey,
+      ...(instance ? { instanceId: instance.instanceId } : {}),
+      windows: scopedWindows,
+    });
+    return {
+      ...base,
+      nativeAccountEmail: email,
+      quotaAccounts: [
+        {
+          id: accountKey,
+          label: result.success.email,
+          ...(instance ? { providerInstanceId: instance.instanceId } : {}),
+          windows,
+        },
+      ],
+    };
+  });
 
   const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
     id: UsageLimitSourceId,
@@ -228,11 +334,16 @@ export const make = Effect.gen(function* () {
     const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
       ([, config]) => config.enabled,
     );
-    const snapshots = yield* Effect.forEach(
+    const snapshots: UsageLimitSourceSnapshot[] = yield* Effect.forEach(
       entries,
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
       { concurrency: "unbounded" },
     );
+    if (settings?.antigravityDesktopQuota.enabled) {
+      snapshots.push(yield* readDesktopSource(settings.antigravityDesktopQuota));
+    } else {
+      yield* clearDesktopBinding();
+    }
     yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
@@ -266,7 +377,13 @@ export const make = Effect.gen(function* () {
   }, refreshLock.withPermits(1));
 
   yield* settingsService.streamChanges.pipe(
-    Stream.map((settings) => settings.usageLimitSources),
+    Stream.map((settings) =>
+      JSON.stringify([
+        settings.usageLimitSources,
+        settings.antigravityDesktopQuota,
+        settings.providerInstances,
+      ]),
+    ),
     Stream.changes,
     Stream.runForEach(() => refresh),
     Effect.forkScoped,
